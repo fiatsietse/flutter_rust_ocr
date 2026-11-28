@@ -24,7 +24,23 @@ target_include_directories(${PLUGIN_NAME} INTERFACE
 target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin)
 
 # List of absolute paths to libraries that should be bundled with the plugin
-set(flutter_rust_ocr_bundled_libraries
-  ""
-  PARENT_SCOPE
-)
+set(RUST_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../rust/target/release")
+set(RUST_DLL "${RUST_OUTPUT_DIR}/flutter_rust_ocr.dll")
+set(LOCAL_DLL "${CMAKE_CURRENT_SOURCE_DIR}/flutter_rust_ocr.dll")
+
+if (EXISTS "${RUST_DLL}")
+  set(flutter_rust_ocr_bundled_libraries
+    "${RUST_DLL}"
+    PARENT_SCOPE
+  )
+elseif (EXISTS "${LOCAL_DLL}")
+  set(flutter_rust_ocr_bundled_libraries
+    "${LOCAL_DLL}"
+    PARENT_SCOPE
+  )
+else()
+  set(flutter_rust_ocr_bundled_libraries
+    ""
+    PARENT_SCOPE
+  )
+endif()

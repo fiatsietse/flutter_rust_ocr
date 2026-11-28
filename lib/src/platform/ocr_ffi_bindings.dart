@@ -82,9 +82,14 @@ class NativeOcrBindings {
         try {
           return ffi.DynamicLibrary.open('flutter_rust_ocr.dll');
         } catch (_) {
+          final exeDir = File(Platform.resolvedExecutable).parent.path;
           final candidates = [
+            '$exeDir/flutter_rust_ocr.dll',
+            'flutter_rust_ocr.dll',
+            'windows/flutter_rust_ocr.dll',
             'rust/target/release/flutter_rust_ocr.dll',
             'rust/target/debug/flutter_rust_ocr.dll',
+            '../rust/target/release/flutter_rust_ocr.dll',
             'target/release/flutter_rust_ocr.dll',
             'target/debug/flutter_rust_ocr.dll',
           ];

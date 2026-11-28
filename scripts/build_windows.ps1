@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Compile the Rust OCR core for Windows and bundle flutter_rust_ocr.dll.
 .DESCRIPTION

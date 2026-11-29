@@ -65,7 +65,7 @@ impl QualityAnalyzer {
         let blur_metric = if count > 0.0 { laplacian_sum / count } else { 0.0 };
 
         // Normalize scores to [0.0, 1.0]
-        let brightness_norm = (1.0 - (mean_brightness - 128.0).abs() / 128.0).clamp(0.0, 1.0);
+        let brightness_norm = (mean_brightness / 255.0).clamp(0.0, 1.0);
         let contrast_norm = (std_dev / 64.0).clamp(0.0, 1.0);
         let blur_norm = (blur_metric / 20.0).clamp(0.0, 1.0);
         let resolution_norm = if width >= 1024 && height >= 768 {
@@ -77,7 +77,7 @@ impl QualityAnalyzer {
         let mut recommendations = Vec::new();
         if mean_brightness < 40.0 {
             recommendations.push("Image too dark. Increase lighting.".to_string());
-        } else if mean_brightness > 220.0 {
+        } else if mean_brightness > 252.0 {
             recommendations.push("Image overexposed. Reduce glare.".to_string());
         }
 

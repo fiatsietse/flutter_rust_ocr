@@ -5,6 +5,7 @@ pub mod quality;
 pub mod extraction;
 pub mod engine;
 pub mod detection;
+pub mod font_data;
 pub mod recognition;
 pub mod model_manager;
 pub mod mrz;

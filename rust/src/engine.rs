@@ -117,12 +117,14 @@ impl OcrEngine {
 
         let mut blocks = Vec::new();
         for (i, region) in line_regions.into_iter().enumerate() {
-            let cropped = img.crop_imm(
-                region.x as u32,
-                region.y as u32,
-                region.width as u32,
-                region.height as u32,
-            );
+            let rx = (region.x as u32).min(width.saturating_sub(1));
+            let ry = (region.y as u32).min(height.saturating_sub(1));
+            let rw = (region.width as u32).min(width - rx);
+            let rh = (region.height as u32).min(height - ry);
+            if rw < 2 || rh < 2 {
+                continue;
+            }
+            let cropped = img.crop_imm(rx, ry, rw, rh);
 
             let (text, words, conf) = classifier.recognize_line(&cropped);
             if text.trim().is_empty() {

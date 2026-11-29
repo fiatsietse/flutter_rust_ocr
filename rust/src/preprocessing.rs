@@ -37,16 +37,18 @@ impl Preprocessor {
         img.to_luma8()
     }
 
-    /// Simple adaptive binarization / thresholding (Otsu-inspired approximation).
-    pub fn binarize(gray: &GrayImage) -> GrayImage {
+    /// Computes the optimal Otsu threshold for a grayscale image.
+    pub fn calculate_otsu_threshold(gray: &GrayImage) -> u8 {
         let mut histogram = [0u32; 256];
         let total = (gray.width() * gray.height()) as f32;
+        if total == 0.0 {
+            return 128;
+        }
 
         for pixel in gray.pixels() {
             histogram[pixel[0] as usize] += 1;
         }
 
-        // Calculate Otsu threshold
         let mut sum_all = 0.0;
         for i in 0..256 {
             sum_all += (i as f32) * (histogram[i] as f32);
@@ -78,6 +80,12 @@ impl Preprocessor {
             }
         }
 
+        threshold
+    }
+
+    /// Simple adaptive binarization / thresholding using Otsu threshold.
+    pub fn binarize(gray: &GrayImage) -> GrayImage {
+        let threshold = Self::calculate_otsu_threshold(gray);
         let mut bin_img = ImageBuffer::new(gray.width(), gray.height());
         for (x, y, pixel) in gray.enumerate_pixels() {
             let val = if pixel[0] >= threshold { 255 } else { 0 };

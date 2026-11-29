@@ -90,7 +90,7 @@ impl GlyphClassifier {
         Self
     }
 
-    /// Classifies an 8x16 normalized binary glyph with geometric context.
+    /// Classifies an 8x16 normalized binary glyph with geometric & structural context.
     pub fn classify_glyph(
         &self,
         bitmap: [u8; 16],
@@ -98,24 +98,93 @@ impl GlyphClassifier {
         gh: u32,
         line_h: u32,
         y_in_line: u32,
+        row_sums: &[u32],
+        rightmost_col: u32,
+        top_row_w: u32,
+        bottom_row_w: u32,
     ) -> (char, f32) {
         let aspect = gw as f32 / gh.max(1) as f32;
 
-        // Punctuation heuristics based on physical dimensions and baseline position
+        // Count connected components (clusters of non-zero rows)
+        let mut clusters = Vec::new();
+        let mut in_c = false;
+        let mut sz = 0u32;
+        for &v in row_sums {
+            if v > 0 {
+                if !in_c {
+                    in_c = true;
+                    sz = 1;
+                } else {
+                    sz += 1;
+                }
+            } else if in_c {
+                in_c = false;
+                clusters.push(sz);
+            }
+        }
+        if in_c {
+            clusters.push(sz);
+        }
+
+        // 1. Colon (:) vs Letter (i)
+        if clusters.len() == 2 && gw <= (line_h * 35 / 100).max(6) {
+            let c0 = clusters[0];
+            let c1 = clusters[1];
+            let gap = gh.saturating_sub(c0 + c1);
+            // Colon: two small dots of similar height separated by a large gap
+            if c0 <= (gh * 35 / 100).max(5) && c1 <= (gh * 35 / 100).max(5) && gap >= (gh * 30 / 100).max(4) {
+                return (':', 0.98);
+            }
+            // Letter 'i': top dot is small, bottom stem is long
+            if c0 <= (gh * 30 / 100).max(4) && c1 >= (gh * 50 / 100).max(6) {
+                return ('i', 0.98);
+            }
+        }
+
+        // 2. Punctuation: dot, dash, comma
         if gh <= (line_h / 3).max(7) && gw <= (line_h / 3).max(7) {
             if y_in_line >= line_h / 2 {
                 return ('.', 0.95);
             }
         }
-        if gh <= (line_h / 3).max(7) && aspect >= 1.4 {
+        if gh <= (line_h * 45 / 100).max(8) && aspect >= 1.3 {
             return ('-', 0.95);
         }
-        if gh <= (line_h / 2) && aspect >= 0.5 && aspect <= 1.3 && y_in_line >= line_h / 2 {
+        if gh <= (line_h / 2).max(9) && aspect >= 0.5 && aspect <= 1.3 && y_in_line >= line_h / 2 {
             return (',', 0.95);
         }
-        if aspect < 0.32 && gh >= (line_h * 6 / 10).max(8) {
-            let top_pixel = bitmap[0] > 0 || bitmap[1] > 0;
-            return if top_pixel { ('1', 0.88) } else { ('l', 0.85) };
+
+        // 3. Single vertical stroke: 't' vs '1' vs 'l'
+        if clusters.len() == 1 && gh >= (line_h * 65 / 100).max(11) && gw <= (line_h * 45 / 100).max(7) {
+            // Letter 't': horizontal crossbar around row 2..5 and rightmost column has few pixels
+            let mut cross_row = None;
+            for r in 2..std::cmp::min(6, gh.saturating_sub(3) as usize) {
+                if row_sums[r] >= gw.saturating_sub(1) && row_sums[r] >= 4 {
+                    cross_row = Some(r);
+                    break;
+                }
+            }
+            if let Some(r) = cross_row {
+                let mid_idx = std::cmp::min(r + 4, gh.saturating_sub(2) as usize);
+                let top_w = row_sums[0];
+                let mid_w = row_sums[mid_idx];
+                if rightmost_col <= (gh * 45 / 100) && top_w <= (gw / 2) && mid_w <= (gw / 2 + 1) {
+                    return ('t', 0.96);
+                }
+            }
+
+            // Digit '1': top-left diagonal serif, and rightmost column is full stem
+            if gw >= 4 && rightmost_col >= (gh * 70 / 100) {
+                let r3 = std::cmp::min(3, gh.saturating_sub(1) as usize);
+                if row_sums[0] < row_sums[r3] {
+                    return ('1', 0.95);
+                }
+            }
+
+            // Lowercase 'l': narrow uniform vertical bar
+            if gw <= 3 {
+                return ('l', 0.95);
+            }
         }
 
         let mut best_char = '?';
@@ -140,8 +209,15 @@ impl GlyphClassifier {
             }
         }
 
+        // Distinction between 7 and z
+        if (best_char == 'z' || best_char == 'Z')
+            && (bottom_row_w as f32) <= (gw as f32 * 0.40)
+            && (top_row_w as f32) >= (gw as f32 * 0.60)
+        {
+            best_char = '7';
+        }
+
         let confidence = (best_score * 1.5).clamp(0.40, 0.99);
-        (best_char, confidence)
         (best_char, confidence)
     }
 
@@ -231,7 +307,7 @@ impl GlyphClassifier {
         let mut total_conf = 0.0f32;
         let mut total_chars = 0usize;
 
-        let space_threshold = ((h as f32) * 0.32).max(5.0) as u32;
+        let space_threshold = ((h as f32) * 0.42).max(7.0) as u32;
 
         for i in 0..glyph_segments.len() {
             let (x0, x1) = glyph_segments[i];
@@ -282,11 +358,39 @@ impl GlyphClassifier {
                 max_y = h;
             }
 
-            // Normalize glyph to 8x16 binary matrix
             let gw = (x1 - x0).max(1);
             let gh = (max_y - min_y + 1).max(1);
-            let mut bitmap = [0u8; 16];
 
+            // Compute structural features
+            let mut row_sums = vec![0u32; gh as usize];
+            let mut rightmost_col = 0u32;
+            let mut top_row_w = 0u32;
+            let mut bottom_row_w = 0u32;
+
+            for y in min_y..=max_y {
+                let r_idx = (y - min_y) as usize;
+                for x in x0..x1 {
+                    let p = gray.get_pixel(x, y)[0];
+                    let is_text = if is_light_bg { p < text_thresh } else { p >= text_thresh };
+                    if is_text {
+                        if r_idx < gh as usize {
+                            row_sums[r_idx] += 1;
+                        }
+                        if x == x1.saturating_sub(1) {
+                            rightmost_col += 1;
+                        }
+                        if r_idx == 0 {
+                            top_row_w += 1;
+                        }
+                        if r_idx == (gh.saturating_sub(1) as usize) {
+                            bottom_row_w += 1;
+                        }
+                    }
+                }
+            }
+
+            // Normalize glyph to 8x16 binary matrix
+            let mut bitmap = [0u8; 16];
             for row in 0..16 {
                 let src_y = min_y + (row * gh / 16);
                 let mut row_byte = 0u8;
@@ -301,7 +405,17 @@ impl GlyphClassifier {
                 bitmap[row] = row_byte;
             }
 
-            let (ch, conf) = self.classify_glyph(bitmap, gw, gh, h, min_y);
+            let (ch, conf) = self.classify_glyph(
+                bitmap,
+                gw,
+                gh,
+                h,
+                min_y,
+                &row_sums,
+                rightmost_col,
+                top_row_w,
+                bottom_row_w,
+            );
             let char_bbox = BoundingBox::new(x0 as f64, min_y as f64, (x1 - x0) as f64, (max_y - min_y + 1) as f64);
 
             let character = Character {
@@ -338,20 +452,40 @@ impl GlyphClassifier {
             let c = chars_vec[i];
             let prev_c = if i > 0 { chars_vec[i - 1] } else { ' ' };
             let next_c = if i + 1 < chars_vec.len() { chars_vec[i + 1] } else { ' ' };
+            let prev_is_digit = prev_c.is_ascii_digit() || prev_c == '-' || prev_c == '+' || prev_c == ':' || prev_c == '€' || prev_c == '$';
+            let next_is_digit = next_c.is_ascii_digit() || next_c == '-' || next_c == '+' || next_c == ':' || next_c == '€' || next_c == '$' || next_c == ',' || next_c == '.';
+            let prev_is_lower = prev_c.is_ascii_lowercase();
+            let next_is_lower = next_c.is_ascii_lowercase();
 
-            if c == 'o' && (prev_c.is_ascii_digit() || next_c.is_ascii_digit() || prev_c == '-' || next_c == '-') {
+            if (c == 'o' || c == 'O' || c == 'D') && (prev_is_digit || next_is_digit) {
                 fixed_chars.push('0');
+            } else if (c == 'z' || c == 'Z') && (prev_is_digit || next_is_digit) {
+                fixed_chars.push('7');
+            } else if (c == 's' || c == 'S') && prev_is_digit && next_is_digit {
+                fixed_chars.push('5');
             } else if c == 'c' && prev_c.is_ascii_uppercase() && next_c.is_ascii_uppercase() {
                 fixed_chars.push('C');
-            } else if c == 'V' && prev_c.is_ascii_lowercase() && next_c.is_ascii_lowercase() {
+            } else if c == 'V' && prev_is_lower && next_is_lower {
                 fixed_chars.push('v');
-            } else if (c == 'O' || c == 'D') && (prev_c.is_ascii_digit() || next_c.is_ascii_digit()) {
-                fixed_chars.push('0');
+            } else if c == '1' && prev_is_lower && next_is_lower {
+                fixed_chars.push('l');
+            } else if c == '0' && prev_is_lower && next_is_lower {
+                fixed_chars.push('o');
+            } else if c == '5' && prev_is_lower && next_is_lower {
+                fixed_chars.push('s');
             } else {
                 fixed_chars.push(c);
             }
         }
         let clean_line_text: String = fixed_chars.into_iter().collect();
+
+        // Synchronize word texts with cleaned line text
+        let clean_words_vec: Vec<&str> = clean_line_text.split_whitespace().collect();
+        for (w_idx, w_str) in clean_words_vec.into_iter().enumerate() {
+            if w_idx < words.len() {
+                words[w_idx].text = w_str.to_string();
+            }
+        }
 
         let avg_conf = if total_chars > 0 { total_conf / total_chars as f32 } else { 0.0 };
         (clean_line_text, words, avg_conf)

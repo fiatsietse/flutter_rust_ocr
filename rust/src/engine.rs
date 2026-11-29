@@ -1,7 +1,7 @@
 use std::time::Instant;
 use image::{DynamicImage, GenericImageView};
 use crate::errors::{OcrError, Result};
-use crate::models::{Block, BoundingBox, Line, OcrResult, Page, Point, Word};
+use crate::models::{Block, Line, OcrResult, Page, Point};
 use crate::preprocessing::{Preprocessor, PreprocessingMode};
 use crate::quality::{QualityAnalyzer, QualityReport};
 use crate::detection::LineDetector;

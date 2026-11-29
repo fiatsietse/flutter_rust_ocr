@@ -1,5 +1,3 @@
-use crate::errors::{OcrError, Result};
-
 pub struct CtcDecoder {
     characters: Vec<char>,
 }
@@ -301,7 +299,7 @@ impl GlyphClassifier {
         }
 
         let mut words = Vec::new();
-        let mut current_word_chars = Vec::new();
+        let mut current_word_chars: Vec<Character> = Vec::new();
         let mut current_word_text = String::new();
         let mut line_text = String::new();
         let mut total_conf = 0.0f32;
@@ -391,10 +389,10 @@ impl GlyphClassifier {
 
             // Normalize glyph to 8x16 binary matrix
             let mut bitmap = [0u8; 16];
-            for row in 0..16 {
-                let src_y = min_y + (row * gh / 16);
+            for row in 0..16usize {
+                let src_y = min_y + (row as u32 * gh / 16);
                 let mut row_byte = 0u8;
-                for col in 0..8 {
+                for col in 0..8u32 {
                     let src_x = x0 + (col * gw / 8);
                     let p = gray.get_pixel(src_x.min(w - 1), src_y.min(h - 1))[0];
                     let is_text = if is_light_bg { p < text_thresh } else { p >= text_thresh };
@@ -492,7 +490,6 @@ impl GlyphClassifier {
     }
 }
 
-pub use crate::font_data::FONT_TEMPLATES;
 #[cfg(test)]
 mod tests {
     use super::*;

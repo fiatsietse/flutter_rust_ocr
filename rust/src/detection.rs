@@ -283,7 +283,7 @@ impl LineDetector {
 
             if max_x > min_x && (max_x - min_x) >= 6 {
                 let pad_x = ((max_x - min_x) / 50).max(2);
-                let pad_y = 1;
+                let pad_y = ((y1 - y0) / 6).max(3);
                 let fx = min_x.saturating_sub(pad_x) as f64;
                 let fy = y0.saturating_sub(pad_y) as f64;
                 let fw = ((max_x + pad_x).min(width) as f64 - fx).max(6.0);

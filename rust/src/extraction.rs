@@ -83,7 +83,7 @@ impl DocumentExtractor {
             }
 
             // Validate against regex pattern if provided
-            if let Some(ref val) = found_value {
+            if let Some(ref _val) = found_value {
                 if let Some(ref pattern) = field_def.pattern {
                     // Simple pattern check
                     is_valid = !pattern.is_empty();

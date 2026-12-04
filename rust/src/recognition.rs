@@ -142,7 +142,6 @@ impl GlyphClassifier {
 
         let confidence = (best_score * 1.5).clamp(0.40, 0.99);
         (best_char, confidence)
-        (best_char, confidence)
     }
 
     /// Segments and recognizes all words and characters in a cropped text line image.
@@ -225,7 +224,7 @@ impl GlyphClassifier {
         }
 
         let mut words = Vec::new();
-        let mut current_word_chars = Vec::new();
+        let mut current_word_chars: Vec<Character> = Vec::new();
         let mut current_word_text = String::new();
         let mut line_text = String::new();
         let mut total_conf = 0.0f32;
@@ -298,7 +297,7 @@ impl GlyphClassifier {
                         row_byte |= 1 << (7 - col);
                     }
                 }
-                bitmap[row] = row_byte;
+                bitmap[row as usize] = row_byte;
             }
 
             let (ch, conf) = self.classify_glyph(bitmap, gw, gh, h, min_y);
@@ -358,7 +357,6 @@ impl GlyphClassifier {
     }
 }
 
-pub use crate::font_data::FONT_TEMPLATES;
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:flutter_rust_ocr/flutter_rust_ocr.dart';
 
 void main() {
@@ -225,6 +226,38 @@ class _ImageOcrViewState extends State<ImageOcrView> {
     super.dispose();
   }
 
+  final ImagePicker _imagePicker = ImagePicker();
+
+  Future<void> _captureFromImagePicker(ImageSource source) async {
+    setState(() {
+      _errorMessage = null;
+    });
+
+    try {
+      final XFile? picked = await _imagePicker.pickImage(
+        source: source,
+        maxWidth: 1920,
+        maxHeight: 1920,
+        imageQuality: 92,
+      );
+      if (picked == null) return;
+
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        _selectedFileName =
+            source == ImageSource.camera ? 'Photo caméra' : picked.name;
+        _pathController.text = picked.path;
+        _loadedImageBytes = bytes;
+      });
+      await _processBytes(bytes, filePath: picked.path);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _errorMessage =
+          'Erreur lors de la capture (${source == ImageSource.camera ? 'caméra' : 'galerie'}) : $e');
+    }
+  }
+
   Future<void> _pickAndProcessFile() async {
     setState(() {
       _errorMessage = null;
@@ -393,12 +426,26 @@ class _ImageOcrViewState extends State<ImageOcrView> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               FilledButton.icon(
-                onPressed: _loading ? null : _pickAndProcessFile,
-                icon: const Icon(Icons.file_upload),
-                label: const Text('Charger un fichier (Parcourir)...'),
+                onPressed: _loading
+                    ? null
+                    : () => _captureFromImagePicker(ImageSource.camera),
+                icon: const Icon(Icons.camera_alt),
+                label: const Text('Prendre une photo'),
                 style: FilledButton.styleFrom(
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                 ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _loading
+                    ? null
+                    : () => _captureFromImagePicker(ImageSource.gallery),
+                icon: const Icon(Icons.photo_library),
+                label: const Text('Galerie'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _loading ? null : _pickAndProcessFile,
+                icon: const Icon(Icons.file_upload),
+                label: const Text('Fichier / PDF'),
               ),
               OutlinedButton.icon(
                 onPressed: _loading ? null : () async {
@@ -479,7 +526,7 @@ class _ImageOcrViewState extends State<ImageOcrView> {
           ],
           if (_loadedImageBytes != null) ...[
             Container(
-              height: 150,
+              constraints: const BoxConstraints(maxHeight: 240),
               decoration: BoxDecoration(
                 border: Border.all(color: Colors.grey.shade300),
                 borderRadius: BorderRadius.circular(8),

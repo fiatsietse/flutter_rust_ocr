@@ -13,6 +13,7 @@ dependencies:
   flutter_rust_ocr:
     path: ../
   file_picker: ^8.1.2
+  image_picker: ^1.1.2
 
 dev_dependencies:
   flutter_test:

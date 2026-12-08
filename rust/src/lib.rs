@@ -15,7 +15,7 @@ use std::os::raw::c_char;
 use std::sync::Mutex;
 use lazy_static::lazy_static;
 
-use crate::engine::{EngineConfig, OcrEngine};
+use crate::engine::{decode_image_with_exif, EngineConfig, OcrEngine};
 use crate::extraction::{DocumentExtractor, DocumentTemplate};
 
 lazy_static! {
@@ -141,7 +141,7 @@ pub extern "C" fn ocr_analyze_quality_bytes(
     }
 
     let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
-    let img = match image::load_from_memory(slice) {
+    let img = match decode_image_with_exif(slice) {
         Ok(i) => i,
         Err(_) => return std::ptr::null_mut(),
     };
@@ -170,7 +170,7 @@ pub extern "C" fn ocr_recognize_bytes(
     }
 
     let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
-    let img = match image::load_from_memory(slice) {
+    let img = match decode_image_with_exif(slice) {
         Ok(i) => i,
         Err(e) => {
             let err_json = format!(r#"{{"error":"Failed to decode image: {}"}}"#, e);

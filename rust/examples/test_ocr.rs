@@ -2,7 +2,7 @@ use std::env;
 use std::path::Path;
 use std::time::Instant;
 
-use flutter_rust_ocr::engine::{EngineConfig, OcrEngine};
+use flutter_rust_ocr::engine::{decode_image_with_exif, EngineConfig, OcrEngine};
 use flutter_rust_ocr::quality::QualityAnalyzer;
 
 fn main() {
@@ -24,7 +24,14 @@ fn main() {
     println!("============================================================");
     println!("Chargement de l'image : {}", img_path);
 
-    let img = match image::open(img_path) {
+    let raw_bytes = match std::fs::read(img_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("Erreur lors de la lecture de l'image : {}", e);
+            return;
+        }
+    };
+    let img = match decode_image_with_exif(&raw_bytes) {
         Ok(i) => i,
         Err(e) => {
             eprintln!("Erreur lors de l'ouverture de l'image : {}", e);

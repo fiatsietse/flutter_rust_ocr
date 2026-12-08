@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use image::{imageops, DynamicImage, GenericImageView, RgbImage};
+use image::metadata::Orientation;
+use image::{imageops, DynamicImage, GenericImageView, ImageDecoder, ImageReader, RgbImage};
 use rten::{Model, ValueView};
 use rten_tensor::prelude::*;
 use rten_tensor::Tensor;
@@ -12,6 +14,17 @@ use crate::preprocessing::PreprocessingMode;
 use crate::quality::{QualityAnalyzer, QualityReport};
 
 const LATIN_DICT: &str = include_str!("ppocr_latin_dict.txt");
+
+/// Decodes image bytes and applies any embedded EXIF orientation transform.
+pub fn decode_image_with_exif(bytes: &[u8]) -> image::ImageResult<DynamicImage> {
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
+    Ok(img)
+}
 
 fn build_latin_alphabet() -> Vec<String> {
     let mut alphabet = Vec::with_capacity(504);

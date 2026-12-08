@@ -549,7 +549,7 @@ fn build_line_block(block_idx: usize, recognized_boxes: Vec<([u32; 4], String, f
                     let cw = (w_width / word_chars.max(1) as f64).max(1.0);
                     Character {
                         text: ch.to_string(),
-                        confidence: Some(*conf as f64),
+                        confidence: Some(*conf),
                         bounding_box: Some(BoundingBox::new(cx0, by0, cw, box_h)),
                     }
                 })
@@ -557,7 +557,7 @@ fn build_line_block(block_idx: usize, recognized_boxes: Vec<([u32; 4], String, f
 
             words.push(Word {
                 text: word_str.to_string(),
-                confidence: Some(*conf as f64),
+                confidence: Some(*conf),
                 bounding_box: Some(BoundingBox::new(wx0, by0, w_width, box_h)),
                 polygon: None,
                 characters,
@@ -567,7 +567,7 @@ fn build_line_block(block_idx: usize, recognized_boxes: Vec<([u32; 4], String, f
         }
     }
 
-    let avg_conf = conf_sum / recognized_boxes.len().max(1) as f64;
+    let avg_conf = (conf_sum / recognized_boxes.len().max(1) as f64) as f32;
     let line_str = text_parts.join("  ");
     let line_bbox = BoundingBox::new(min_x, min_y, (max_x - min_x).max(1.0), (max_y - min_y).max(1.0));
     let line_poly = vec![

@@ -94,7 +94,7 @@ jobs:
           rc=${PIPESTATUS[0]}
           set -e
           if [ "$rc" -ne 0 ]; then
-            ERR_MSG=$(grep -iE "error(\[|\:)|failed|panicked" /tmp/test_ocr.log | head -n 20 | tr '\n' ' ')
+            ERR_MSG=$(grep -A 4 -iE "error(\[|\:)|failed|panicked" /tmp/test_ocr.log | head -n 30 | tr '\n' ' ')
             if [ -z "$ERR_MSG" ]; then
               ERR_MSG=$(tail -n 25 /tmp/test_ocr.log | tr '\n' ' ')
             fi

@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use image::{imageops, DynamicImage, GenericImageView, RgbImage};
 use rten::{Model, ValueView};
-use rten_tensor::{Layout, Tensor};
+use rten_tensor::prelude::*;
+use rten_tensor::Tensor;
 
 use crate::errors::{OcrError, Result};
 use crate::models::{Block, BoundingBox, Character, Line, OcrResult, Page, Point, Word};

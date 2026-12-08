@@ -93,11 +93,15 @@ jobs:
           cargo run --release --example test_ocr -- ../example/assets/facture_test_ocr.jpg 2>&1 | tee /tmp/test_ocr.log
           rc=${PIPESTATUS[0]}
           set -e
-          OUT=$(tr '\n' ' ' < /tmp/test_ocr.log | head -c 1000)
           if [ "$rc" -ne 0 ]; then
-            echo "::error::test_ocr failed ($rc): $OUT"
+            ERR_MSG=$(grep -iE "error(\[|\:)|failed|panicked" /tmp/test_ocr.log | head -n 20 | tr '\n' ' ')
+            if [ -z "$ERR_MSG" ]; then
+              ERR_MSG=$(tail -n 25 /tmp/test_ocr.log | tr '\n' ' ')
+            fi
+            echo "::error::test_ocr failed ($rc): $ERR_MSG"
             exit "$rc"
           fi
+          OUT=$(tail -n 30 /tmp/test_ocr.log | tr '\n' ' ')
           echo "::notice::test_ocr output: $OUT"
 
       - name: Build Rust Android libraries (.so)

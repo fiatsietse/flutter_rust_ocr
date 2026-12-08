@@ -88,7 +88,19 @@ jobs:
         working-directory: rust
         run: |
           mkdir -p ../android/src/main/jniLibs/arm64-v8a ../android/src/main/jniLibs/x86_64
-          cargo ndk -t arm64-v8a -t x86_64 -o ../android/src/main/jniLibs build --release
+          rustc --version
+          set +e
+          cargo ndk -t arm64-v8a -t x86_64 -o ../android/src/main/jniLibs build --release 2>&1 | tee /tmp/cargo_ndk.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            ERR_MSG=$(grep -E "error(\[.*\])?:" /tmp/cargo_ndk.log | head -n 15 | tr '\n' ' ')
+            if [ -z "$ERR_MSG" ]; then
+              ERR_MSG=$(tail -n 20 /tmp/cargo_ndk.log | tr '\n' ' ')
+            fi
+            echo "::error::rustc=$(rustc --version) | $ERR_MSG"
+            exit "$rc"
+          fi
           ls -lh ../android/src/main/jniLibs/arm64-v8a ../android/src/main/jniLibs/x86_64
 
       - name: Setup Flutter

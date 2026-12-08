@@ -24,6 +24,9 @@ dev_dependencies:
   flutter_lints: ^4.0.0
 
 flutter:
+  assets:
+    - assets/models/text-detection.onnx
+    - assets/models/text-recognition.onnx
   plugin:
     platforms:
       android:

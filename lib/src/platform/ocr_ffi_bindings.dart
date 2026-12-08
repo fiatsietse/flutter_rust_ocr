@@ -3,6 +3,7 @@ import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../configuration/ocr_config.dart';
 import '../exceptions/ocr_exceptions.dart';
@@ -14,6 +15,19 @@ import 'ocr_platform_interface.dart';
 
 typedef OcrEngineInitNative = ffi.Int32 Function(ffi.Pointer<Utf8>);
 typedef OcrEngineInitDart = int Function(ffi.Pointer<Utf8>);
+
+typedef OcrEngineInitModelsNative = ffi.Int32 Function(
+    ffi.Pointer<Utf8>,
+    ffi.Pointer<ffi.Uint8>,
+    ffi.Size,
+    ffi.Pointer<ffi.Uint8>,
+    ffi.Size);
+typedef OcrEngineInitModelsDart = int Function(
+    ffi.Pointer<Utf8>,
+    ffi.Pointer<ffi.Uint8>,
+    int,
+    ffi.Pointer<ffi.Uint8>,
+    int);
 
 typedef OcrEngineDisposeNative = ffi.Int32 Function();
 typedef OcrEngineDisposeDart = int Function();
@@ -40,6 +54,7 @@ class NativeOcrBindings {
   final ffi.DynamicLibrary? _dylib;
 
   late final OcrEngineInitDart? _init;
+  late final OcrEngineInitModelsDart? _initModels;
   late final OcrEngineDisposeDart? _dispose;
   late final OcrAnalyzeQualityBytesDart? _analyzeQuality;
   late final OcrRecognizeBytesDart? _recognizeBytes;
@@ -50,6 +65,12 @@ class NativeOcrBindings {
     if (_dylib != null) {
       _init = _dylib.lookupFunction<OcrEngineInitNative, OcrEngineInitDart>(
           'ocr_engine_init');
+      try {
+        _initModels = _dylib.lookupFunction<OcrEngineInitModelsNative,
+            OcrEngineInitModelsDart>('ocr_engine_init_models');
+      } catch (_) {
+        _initModels = null;
+      }
       _dispose = _dylib.lookupFunction<OcrEngineDisposeNative, OcrEngineDisposeDart>(
           'ocr_engine_dispose');
       _analyzeQuality = _dylib.lookupFunction<OcrAnalyzeQualityBytesNative,
@@ -127,6 +148,35 @@ class NativeOcrBindings {
       return _init(ptr);
     } finally {
       malloc.free(ptr);
+    }
+  }
+
+  int initEngineWithModels(
+    String configJson,
+    Uint8List detectionBytes,
+    Uint8List recognitionBytes,
+  ) {
+    if (_initModels == null) {
+      return initEngine(configJson);
+    }
+    final cfgPtr = configJson.toNativeUtf8();
+    final detPtr = malloc<ffi.Uint8>(detectionBytes.length);
+    final recPtr = malloc<ffi.Uint8>(recognitionBytes.length);
+    detPtr.asTypedList(detectionBytes.length).setAll(0, detectionBytes);
+    recPtr.asTypedList(recognitionBytes.length).setAll(0, recognitionBytes);
+
+    try {
+      return _initModels(
+        cfgPtr,
+        detPtr,
+        detectionBytes.length,
+        recPtr,
+        recognitionBytes.length,
+      );
+    } finally {
+      malloc.free(cfgPtr);
+      malloc.free(detPtr);
+      malloc.free(recPtr);
     }
   }
 
@@ -229,11 +279,43 @@ class FfiOcrPlatform extends OcrPlatformInterface {
     _bindings = bindings;
   }
 
+  Future<Uint8List?> _loadPluginAsset(String relativePath) async {
+    for (final key in [
+      'packages/flutter_rust_ocr/$relativePath',
+      relativePath,
+    ]) {
+      try {
+        final data = await rootBundle.load(key);
+        return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      } catch (_) {}
+    }
+    return null;
+  }
+
   @override
   Future<void> initialize(OcrConfig config) async {
     _initialized = true;
     if (_bindings != null && _bindings!.isLoaded) {
-      _bindings!.initEngine(jsonEncode(config.toJson()));
+      final configJson = jsonEncode(config.toJson());
+      if (config.customModelsPath == null) {
+        final detBytes =
+            await _loadPluginAsset('assets/models/text-detection.onnx');
+        final recBytes =
+            await _loadPluginAsset('assets/models/text-recognition.onnx');
+        if (detBytes != null && recBytes != null) {
+          final rc = _bindings!.initEngineWithModels(
+            configJson,
+            detBytes,
+            recBytes,
+          );
+          if (rc != 0) {
+            throw InferenceException(
+                'Échec du chargement des modèles OCR embarqués (code $rc)');
+          }
+          return;
+        }
+      }
+      _bindings!.initEngine(configJson);
     }
   }
 

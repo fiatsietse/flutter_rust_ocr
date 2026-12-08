@@ -401,12 +401,20 @@ class _ImageOcrViewState extends State<ImageOcrView> {
                 ),
               ),
               OutlinedButton.icon(
-                onPressed: _loading ? null : () {
+                onPressed: _loading ? null : () async {
+                  Uint8List bytes = _sampleImageBytes;
+                  String label = 'Échantillon 1x1 test';
+                  try {
+                    final data = await rootBundle.load('assets/facture_test_ocr.jpg');
+                    bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+                    label = 'facture_test_ocr.jpg (Échantillon)';
+                  } catch (_) {}
+                  if (!mounted) return;
                   setState(() {
-                    _selectedFileName = 'Échantillon 1x1 test';
-                    _loadedImageBytes = _sampleImageBytes;
+                    _selectedFileName = label;
+                    _loadedImageBytes = bytes;
                   });
-                  _processBytes(_sampleImageBytes);
+                  await _processBytes(bytes);
                 },
                 icon: const Icon(Icons.image),
                 label: const Text('Tester avec échantillon'),

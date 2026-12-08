@@ -9,7 +9,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
 
     // Default to sample image or first argument
-    let default_path = "../.user_uploaded/media_1795944358603_b823b70e.jpg";
+    let default_path = "../example/assets/facture_test_ocr.jpg";
     let img_path = if args.len() > 1 {
         &args[1]
     } else if Path::new(default_path).exists() {

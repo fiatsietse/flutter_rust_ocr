@@ -17,17 +17,43 @@ use lazy_static::lazy_static;
 
 use crate::engine::{EngineConfig, OcrEngine};
 use crate::extraction::{DocumentExtractor, DocumentTemplate};
-use crate::preprocessing::PreprocessingMode;
 
 lazy_static! {
     static ref GLOBAL_ENGINE: Mutex<Option<OcrEngine>> = Mutex::new(None);
+}
+
+fn parse_engine_config(cfg_str: &str) -> EngineConfig {
+    let mut config = EngineConfig::default();
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(cfg_str) {
+        if let Some(langs) = val.get("languages").and_then(|v| v.as_array()) {
+            let parsed: Vec<String> = langs
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect();
+            if !parsed.is_empty() {
+                config.languages = parsed;
+            }
+        }
+        if let Some(thresh) = val.get("confidenceThreshold").and_then(|v| v.as_f64()) {
+            config.confidence_threshold = thresh as f32;
+        }
+        if let Some(threads) = val.get("maxThreads").and_then(|v| v.as_u64()) {
+            config.max_threads = threads as usize;
+        }
+        if let Some(path) = val.get("customModelsPath").and_then(|v| v.as_str()) {
+            if !path.is_empty() {
+                config.custom_models_path = Some(path.to_string());
+            }
+        }
+    }
+    config
 }
 
 /// Initializes the global OCR engine with JSON configuration.
 /// Returns 0 on success, negative error code on failure.
 #[no_mangle]
 pub extern "C" fn ocr_engine_init(config_json: *const c_char) -> i32 {
-    let _cfg_str = if config_json.is_null() {
+    let cfg_str = if config_json.is_null() {
         ""
     } else {
         unsafe {
@@ -38,12 +64,7 @@ pub extern "C" fn ocr_engine_init(config_json: *const c_char) -> i32 {
         }
     };
 
-    let config = EngineConfig {
-        languages: vec!["fr".to_string(), "en".to_string()],
-        confidence_threshold: 0.5,
-        max_threads: 4,
-        preprocessing_mode: PreprocessingMode::Automatic,
-    };
+    let config = parse_engine_config(cfg_str);
 
     let mut lock = match GLOBAL_ENGINE.lock() {
         Ok(l) => l,
@@ -51,6 +72,49 @@ pub extern "C" fn ocr_engine_init(config_json: *const c_char) -> i32 {
     };
 
     *lock = Some(OcrEngine::new(config));
+    0
+}
+
+/// Initializes the global OCR engine with JSON configuration and in-memory ONNX models.
+/// Returns 0 on success, negative error code on failure.
+#[no_mangle]
+pub extern "C" fn ocr_engine_init_models(
+    config_json: *const c_char,
+    det_ptr: *const u8,
+    det_len: usize,
+    rec_ptr: *const u8,
+    rec_len: usize,
+) -> i32 {
+    if det_ptr.is_null() || det_len == 0 || rec_ptr.is_null() || rec_len == 0 {
+        return -3;
+    }
+
+    let cfg_str = if config_json.is_null() {
+        ""
+    } else {
+        unsafe {
+            match CStr::from_ptr(config_json).to_str() {
+                Ok(s) => s,
+                Err(_) => return -1,
+            }
+        }
+    };
+
+    let config = parse_engine_config(cfg_str);
+    let det_bytes = unsafe { std::slice::from_raw_parts(det_ptr, det_len) }.to_vec();
+    let rec_bytes = unsafe { std::slice::from_raw_parts(rec_ptr, rec_len) }.to_vec();
+
+    let engine = match OcrEngine::from_model_bytes(config, det_bytes, rec_bytes) {
+        Ok(e) => e,
+        Err(_) => return -4,
+    };
+
+    let mut lock = match GLOBAL_ENGINE.lock() {
+        Ok(l) => l,
+        Err(_) => return -2,
+    };
+
+    *lock = Some(engine);
     0
 }
 

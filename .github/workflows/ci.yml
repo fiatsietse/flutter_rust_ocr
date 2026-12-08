@@ -90,8 +90,12 @@ jobs:
           CARGO_TERM_COLOR: never
         run: |
           set +e
-          cargo run --release --example test_ocr -- ../example/assets/facture_test_ocr.jpg 2>&1 | tee /tmp/test_ocr.log
+          cargo test --release --lib 2>&1 | tee /tmp/test_ocr.log
           rc=${PIPESTATUS[0]}
+          if [ "$rc" -eq 0 ]; then
+            cargo run --release --example test_ocr -- ../example/assets/facture_test_ocr.jpg 2>&1 | tee -a /tmp/test_ocr.log
+            rc=${PIPESTATUS[0]}
+          fi
           set -e
           if [ "$rc" -ne 0 ]; then
             ERR_MSG=$(grep -A 4 -iE "error(\[|\:)|failed|panicked" /tmp/test_ocr.log | head -n 30 | tr '\n' ' ')

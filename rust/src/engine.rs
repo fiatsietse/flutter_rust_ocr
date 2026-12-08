@@ -249,19 +249,31 @@ impl OcrEngine {
             ));
         }
 
-        let raw_boxes = extract_text_boxes(&prob_map[..nh * nw], nh, nw, width, height);
-        if raw_boxes.is_empty() {
+        let mut boxes = extract_oriented_boxes(&prob_map[..nh * nw], nh, nw, width, height);
+        if boxes.is_empty() {
             return Ok(Vec::new());
         }
 
-        let min_conf = self.config.confidence_threshold.max(0.62);
-        let grouped_lines = group_boxes_into_lines(raw_boxes);
+        let px_dx = width as f32 / nw as f32;
+        let px_dy = height as f32 / nh as f32;
+        let (mut g_ux, mut g_uy) = regularize_box_angles(&mut boxes, px_dx, px_dy);
+        resolve_reading_direction(
+            &models.rec,
+            &models.alphabet,
+            &rgb,
+            &mut boxes,
+            &mut g_ux,
+            &mut g_uy,
+        )?;
+
+        let min_conf = self.config.confidence_threshold.max(0.65);
+        let grouped_lines = group_oriented_boxes_into_lines(boxes, g_ux, g_uy);
         let mut blocks = Vec::new();
 
         for line_boxes in grouped_lines {
-            let mut recognized_boxes: Vec<([u32; 4], String, f32)> = Vec::new();
+            let mut recognized_boxes: Vec<(OrientedBox, String, f32)> = Vec::new();
             for bx in line_boxes {
-                let (txt, conf) = recognize_crop(&models.rec, &models.alphabet, &rgb, bx)?;
+                let (txt, conf) = recognize_oriented_box(&models.rec, &models.alphabet, &rgb, &bx)?;
                 let trimmed = txt.trim().to_string();
                 if !trimmed.is_empty() && conf >= min_conf {
                     recognized_boxes.push((bx, trimmed, conf));
@@ -276,6 +288,77 @@ impl OcrEngine {
         }
 
         Ok(blocks)
+    }
+}
+
+struct OrientedBox {
+    cx: f32,
+    cy: f32,
+    ux: f32,
+    uy: f32,
+    len: f32,
+    thick: f32,
+    pts: Vec<(f32, f32)>,
+}
+
+impl OrientedBox {
+    fn reproject(&mut self, ux: f32, uy: f32, px_dx: f32, px_dy: f32) {
+        self.ux = ux;
+        self.uy = uy;
+        let vx = -uy;
+        let vy = ux;
+
+        let mut u_min = f32::INFINITY;
+        let mut u_max = f32::NEG_INFINITY;
+        let mut v_min = f32::INFINITY;
+        let mut v_max = f32::NEG_INFINITY;
+
+        for &(x, y) in &self.pts {
+            let pu = x * ux + y * uy;
+            let pv = x * vx + y * vy;
+            u_min = u_min.min(pu);
+            u_max = u_max.max(pu);
+            v_min = v_min.min(pv);
+            v_max = v_max.max(pv);
+        }
+
+        let span_u = (u_max - u_min) + px_dx.abs().max(px_dy.abs());
+        let span_v = (v_max - v_min) + px_dx.abs().max(px_dy.abs());
+        let pad_v = (span_v * 0.55).max(4.0);
+        let pad_u = (span_v * 0.65).max(5.0);
+
+        let u_mid = 0.5 * (u_min + u_max);
+        let v_mid = 0.5 * (v_min + v_max);
+        self.cx = u_mid * ux + v_mid * vx;
+        self.cy = u_mid * uy + v_mid * vy;
+        self.len = (span_u + 2.0 * pad_u).max(6.0);
+        self.thick = (span_v + 2.0 * pad_v).max(4.0);
+    }
+
+    fn bounds(&self) -> [f64; 4] {
+        let vx = -self.uy;
+        let vy = self.ux;
+        let hu = 0.5 * self.len;
+        let hv = 0.5 * self.thick;
+
+        let corners = [
+            (self.cx - hu * self.ux - hv * vx, self.cy - hu * self.uy - hv * vy),
+            (self.cx + hu * self.ux - hv * vx, self.cy + hu * self.uy - hv * vy),
+            (self.cx + hu * self.ux + hv * vx, self.cy + hu * self.uy + hv * vy),
+            (self.cx - hu * self.ux + hv * vx, self.cy - hu * self.uy + hv * vy),
+        ];
+
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for &(x, y) in &corners {
+            min_x = min_x.min(x as f64);
+            min_y = min_y.min(y as f64);
+            max_x = max_x.max(x as f64);
+            max_y = max_y.max(y as f64);
+        }
+        [min_x, min_y, max_x, max_y]
     }
 }
 
@@ -312,13 +395,16 @@ fn prepare_det_tensor(rgb: &RgbImage) -> (Vec<f32>, usize, usize) {
     (data, nh_usize, nw_usize)
 }
 
-fn extract_text_boxes(
+fn extract_oriented_boxes(
     prob_map: &[f32],
     nh: usize,
     nw: usize,
     orig_w: u32,
     orig_h: u32,
-) -> Vec<[u32; 4]> {
+) -> Vec<OrientedBox> {
+    let det_thresh = 0.35f32;
+    let scale_x = orig_w as f32 / nw as f32;
+    let scale_y = orig_h as f32 / nh as f32;
     let mut visited = vec![false; nh * nw];
     let mut boxes = Vec::new();
     let mut queue = VecDeque::new();
@@ -326,74 +412,88 @@ fn extract_text_boxes(
     for y in 0..nh {
         for x in 0..nw {
             let start_idx = y * nw + x;
-            if visited[start_idx] || prob_map[start_idx] <= 0.3 {
+            if visited[start_idx] || prob_map[start_idx] <= det_thresh {
                 continue;
             }
             visited[start_idx] = true;
             queue.push_back((y, x));
 
-            let mut min_y = y;
-            let mut max_y = y;
-            let mut min_x = x;
-            let mut max_x = x;
-            let mut count = 0usize;
-
+            let mut pts = Vec::new();
             while let Some((cy, cx)) = queue.pop_front() {
-                count += 1;
-                min_y = min_y.min(cy);
-                max_y = max_y.max(cy);
-                min_x = min_x.min(cx);
-                max_x = max_x.max(cx);
+                pts.push(((cx as f32 + 0.5) * scale_x, (cy as f32 + 0.5) * scale_y));
 
                 if cy > 0 {
                     let ni = (cy - 1) * nw + cx;
-                    if !visited[ni] && prob_map[ni] > 0.3 {
+                    if !visited[ni] && prob_map[ni] > det_thresh {
                         visited[ni] = true;
                         queue.push_back((cy - 1, cx));
                     }
                 }
                 if cy + 1 < nh {
                     let ni = (cy + 1) * nw + cx;
-                    if !visited[ni] && prob_map[ni] > 0.3 {
+                    if !visited[ni] && prob_map[ni] > det_thresh {
                         visited[ni] = true;
                         queue.push_back((cy + 1, cx));
                     }
                 }
                 if cx > 0 {
                     let ni = cy * nw + (cx - 1);
-                    if !visited[ni] && prob_map[ni] > 0.3 {
+                    if !visited[ni] && prob_map[ni] > det_thresh {
                         visited[ni] = true;
                         queue.push_back((cy, cx - 1));
                     }
                 }
                 if cx + 1 < nw {
                     let ni = cy * nw + (cx + 1);
-                    if !visited[ni] && prob_map[ni] > 0.3 {
+                    if !visited[ni] && prob_map[ni] > det_thresh {
                         visited[ni] = true;
                         queue.push_back((cy, cx + 1));
                     }
                 }
             }
 
-            if count >= 12 && (max_x - min_x) >= 3 && (max_y - min_y) >= 3 {
-                let bh = (max_y - min_y + 1) as f32;
-                let pad_y = (bh * 0.55).round().max(4.0);
-                let pad_x = (bh * 0.65).round().max(5.0);
+            if pts.len() < 12 {
+                continue;
+            }
 
-                let sx0 = (((min_x as f32 - pad_x) * orig_w as f32 / nw as f32).floor() as i32)
-                    .max(0) as u32;
-                let sy0 = (((min_y as f32 - pad_y) * orig_h as f32 / nh as f32).floor() as i32)
-                    .max(0) as u32;
-                let sx1 = (((max_x as f32 + 1.0 + pad_x) * orig_w as f32 / nw as f32).ceil()
-                    as i32)
-                    .min(orig_w as i32) as u32;
-                let sy1 = (((max_y as f32 + 1.0 + pad_y) * orig_h as f32 / nh as f32).ceil()
-                    as i32)
-                    .min(orig_h as i32) as u32;
+            let n = pts.len() as f32;
+            let cx_m = pts.iter().map(|p| p.0).sum::<f32>() / n;
+            let cy_m = pts.iter().map(|p| p.1).sum::<f32>() / n;
+            let mut sxx = 0.0f32;
+            let mut syy = 0.0f32;
+            let mut sxy = 0.0f32;
+            for &(px, py) in &pts {
+                let dx = px - cx_m;
+                let dy = py - cy_m;
+                sxx += dx * dx;
+                syy += dy * dy;
+                sxy += dx * dy;
+            }
 
-                if sx1 > sx0 && sy1 > sy0 {
-                    boxes.push([sx0, sy0, sx1, sy1]);
-                }
+            let theta = 0.5 * (2.0 * sxy).atan2(sxx - syy);
+            let mut ux = theta.cos();
+            let mut uy = theta.sin();
+
+            let mut bx = OrientedBox {
+                cx: 0.0,
+                cy: 0.0,
+                ux,
+                uy,
+                len: 0.0,
+                thick: 0.0,
+                pts,
+            };
+            bx.reproject(ux, uy, scale_x, scale_y);
+
+            // Ensure primary axis u always aligns with the longer dimension
+            if bx.thick > bx.len {
+                std::mem::swap(&mut ux, &mut uy);
+                uy = -uy;
+                bx.reproject(ux, uy, scale_x, scale_y);
+            }
+
+            if bx.len >= 8.0 && bx.thick >= 4.0 {
+                boxes.push(bx);
             }
         }
     }
@@ -401,24 +501,150 @@ fn extract_text_boxes(
     boxes
 }
 
-fn group_boxes_into_lines(mut boxes: Vec<[u32; 4]>) -> Vec<Vec<[u32; 4]>> {
+/// Computes the global dominant text angle via double-angle averaging and snaps
+/// noisy short/square boxes to the document reading axis.
+fn regularize_box_angles(boxes: &mut [OrientedBox], px_dx: f32, px_dy: f32) -> (f32, f32) {
+    let mut sum_c = 0.0f32;
+    let mut sum_s = 0.0f32;
+    let mut fallback_c = 0.0f32;
+    let mut fallback_s = 0.0f32;
+
+    for bx in boxes.iter() {
+        let w = bx.len;
+        let c2 = bx.ux * bx.ux - bx.uy * bx.uy;
+        let s2 = 2.0 * bx.ux * bx.uy;
+        fallback_c += w * c2;
+        fallback_s += w * s2;
+        if bx.len / bx.thick.max(1.0) >= 2.2 {
+            sum_c += w * c2;
+            sum_s += w * s2;
+        }
+    }
+
+    let (fc, fs) = if sum_c * sum_c + sum_s * sum_s > 1e-6 {
+        (sum_c, sum_s)
+    } else {
+        (fallback_c, fallback_s)
+    };
+
+    let mut g_theta = 0.5 * fs.atan2(fc);
+    let mut g_ux = g_theta.cos();
+    let mut g_uy = g_theta.sin();
+
+    // Canonical direction: left-to-right (or top-to-bottom if strictly vertical)
+    if g_ux < -1e-3 || (g_ux.abs() <= 1e-3 && g_uy < 0.0) {
+        g_ux = -g_ux;
+        g_uy = -g_uy;
+        g_theta = g_uy.atan2(g_ux);
+    }
+    let _ = g_theta;
+
+    for bx in boxes.iter_mut() {
+        if bx.ux * g_ux + bx.uy * g_uy < 0.0 {
+            bx.reproject(-bx.ux, -bx.uy, px_dx, px_dy);
+        }
+        let dot = bx.ux * g_ux + bx.uy * g_uy;
+        if bx.len / bx.thick.max(1.0) < 2.2 || dot < 0.866 {
+            bx.reproject(g_ux, g_uy, px_dx, px_dy);
+        }
+    }
+
+    (g_ux, g_uy)
+}
+
+/// Resolves 180° (upside-down) or 90°/270° reading direction ambiguity using top strips.
+fn resolve_reading_direction(
+    rec_model: &Model,
+    alphabet: &[String],
+    rgb: &RgbImage,
+    boxes: &mut [OrientedBox],
+    g_ux: &mut f32,
+    g_uy: &mut f32,
+) -> Result<()> {
+    let mut indices: Vec<usize> = (0..boxes.len()).collect();
+    indices.sort_by(|&a, &b| {
+        boxes[b]
+            .len
+            .partial_cmp(&boxes[a].len)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    indices.truncate(5);
+
+    let mut norm_score = 0.0f32;
+    let mut norm_conf_sum = 0.0f32;
+    let mut norm_cnt = 0usize;
+
+    for &idx in &indices {
+        let (txt, conf) = recognize_oriented_box(rec_model, alphabet, rgb, &boxes[idx])?;
+        let char_len = txt.trim().chars().count().max(1) as f32;
+        norm_score += conf * char_len;
+        if !txt.trim().is_empty() {
+            norm_conf_sum += conf;
+            norm_cnt += 1;
+        }
+    }
+
+    let norm_mean = if norm_cnt > 0 {
+        norm_conf_sum / norm_cnt as f32
+    } else {
+        0.0
+    };
+
+    // Always test flipped direction when vertical (|uy| > cos 45°) or when normal score is weak
+    if g_uy.abs() > 0.707 || norm_mean < 0.85 {
+        let mut flip_score = 0.0f32;
+        for &idx in &indices {
+            let flipped = OrientedBox {
+                cx: boxes[idx].cx,
+                cy: boxes[idx].cy,
+                ux: -boxes[idx].ux,
+                uy: -boxes[idx].uy,
+                len: boxes[idx].len,
+                thick: boxes[idx].thick,
+                pts: Vec::new(),
+            };
+            let (txt, conf) = recognize_oriented_box(rec_model, alphabet, rgb, &flipped)?;
+            let char_len = txt.trim().chars().count().max(1) as f32;
+            flip_score += conf * char_len;
+        }
+
+        if flip_score > norm_score * 1.05 {
+            for bx in boxes.iter_mut() {
+                bx.ux = -bx.ux;
+                bx.uy = -bx.uy;
+            }
+            *g_ux = -*g_ux;
+            *g_uy = -*g_uy;
+        }
+    }
+
+    Ok(())
+}
+
+fn group_oriented_boxes_into_lines(
+    mut boxes: Vec<OrientedBox>,
+    g_ux: f32,
+    g_uy: f32,
+) -> Vec<Vec<OrientedBox>> {
+    let g_vx = -g_uy;
+    let g_vy = g_ux;
+
     boxes.sort_by(|a, b| {
-        let ya = (a[1] + a[3]) as f32 * 0.5;
-        let yb = (b[1] + b[3]) as f32 * 0.5;
-        ya.partial_cmp(&yb).unwrap_or(std::cmp::Ordering::Equal)
+        let va = a.cx * g_vx + a.cy * g_vy;
+        let vb = b.cx * g_vx + b.cy * g_vy;
+        va.partial_cmp(&vb).unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let mut lines: Vec<Vec<[u32; 4]>> = Vec::new();
+    let mut lines: Vec<Vec<OrientedBox>> = Vec::new();
     for bx in boxes {
-        let yc = (bx[1] + bx[3]) as f32 * 0.5;
-        let bh = (bx[3] - bx[1]) as f32;
+        let vc = bx.cx * g_vx + bx.cy * g_vy;
         let mut placed = false;
 
         for line in &mut lines {
             let count = line.len() as f32;
-            let lyc = line.iter().map(|x| (x[1] + x[3]) as f32 * 0.5).sum::<f32>() / count;
-            let lbh = line.iter().map(|x| (x[3] - x[1]) as f32).sum::<f32>() / count;
-            if (yc - lyc).abs() <= bh.max(lbh) * 0.5 {
+            let lvc = line.iter().map(|x| x.cx * g_vx + x.cy * g_vy).sum::<f32>() / count;
+            let lthick = line.iter().map(|x| x.thick).sum::<f32>() / count;
+            if (vc - lvc).abs() <= bx.thick.max(lthick) * 0.5 {
                 line.push(bx);
                 placed = true;
                 break;
@@ -431,46 +657,87 @@ fn group_boxes_into_lines(mut boxes: Vec<[u32; 4]>) -> Vec<Vec<[u32; 4]>> {
     }
 
     for line in &mut lines {
-        line.sort_by_key(|b| b[0]);
+        line.sort_by(|a, b| {
+            let ua = a.cx * g_ux + a.cy * g_uy;
+            let ub = b.cx * g_ux + b.cy * g_uy;
+            ua.partial_cmp(&ub).unwrap_or(std::cmp::Ordering::Equal)
+        });
     }
     lines
 }
 
-fn recognize_crop(
+fn recognize_oriented_box(
     rec_model: &Model,
     alphabet: &[String],
     rgb: &RgbImage,
-    bx: [u32; 4],
+    bx: &OrientedBox,
 ) -> Result<(String, f32)> {
-    let cw = bx[2] - bx[0];
-    let ch = bx[3] - bx[1];
-    if cw == 0 || ch == 0 {
+    let (w, h) = rgb.dimensions();
+    if w == 0 || h == 0 || bx.len <= 0.0 || bx.thick <= 0.0 {
         return Ok((String::new(), 0.0));
     }
 
-    let rec_h = 48u32;
-    let rec_w = ((cw as f32 * (rec_h as f32 / ch as f32)).round() as u32).max(8);
-
-    let crop = imageops::crop_imm(rgb, bx[0], bx[1], cw, ch).to_image();
-    let resized = imageops::resize(&crop, rec_w, rec_h, imageops::FilterType::CatmullRom);
-
-    let rh = rec_h as usize;
-    let rw = rec_w as usize;
-    let hw = rh * rw;
+    let rec_h = 48usize;
+    let rec_w = ((bx.len * (rec_h as f32 / bx.thick.max(1.0))).round() as usize).max(8);
+    let hw = rec_h * rec_w;
     let mut rec_input = vec![0.0f32; 3 * hw];
-    let raw = resized.as_raw();
 
-    for idx in 0..hw {
-        let r = raw[idx * 3] as f32 / 255.0;
-        let g = raw[idx * 3 + 1] as f32 / 255.0;
-        let b = raw[idx * 3 + 2] as f32 / 255.0;
-        // BGR channel order, normalized to [-1, 1]
-        rec_input[idx] = (b - 0.5) / 0.5;
-        rec_input[hw + idx] = (g - 0.5) / 0.5;
-        rec_input[2 * hw + idx] = (r - 0.5) / 0.5;
+    let raw = rgb.as_raw();
+    let stride = w as usize;
+    let max_x = (w as f32 - 1.001).max(0.0);
+    let max_y = (h as f32 - 1.001).max(0.0);
+    let max_xi = w as usize - 1;
+    let max_yi = h as usize - 1;
+
+    let vx = -bx.uy;
+    let vy = bx.ux;
+
+    for row in 0..rec_h {
+        let v_off = ((row as f32 + 0.5) / rec_h as f32 - 0.5) * bx.thick;
+        for col in 0..rec_w {
+            let u_off = ((col as f32 + 0.5) / rec_w as f32 - 0.5) * bx.len;
+            let sx = (bx.cx + u_off * bx.ux + v_off * vx).clamp(0.0, max_x);
+            let sy = (bx.cy + u_off * bx.uy + v_off * vy).clamp(0.0, max_y);
+
+            let x0 = sx.floor() as usize;
+            let y0 = sy.floor() as usize;
+            let x1 = (x0 + 1).min(max_xi);
+            let y1 = (y0 + 1).min(max_yi);
+            let fx = sx - x0 as f32;
+            let fy = sy - y0 as f32;
+
+            let w00 = (1.0 - fx) * (1.0 - fy);
+            let w10 = fx * (1.0 - fy);
+            let w01 = (1.0 - fx) * fy;
+            let w11 = fx * fy;
+
+            let i00 = (y0 * stride + x0) * 3;
+            let i10 = (y0 * stride + x1) * 3;
+            let i01 = (y1 * stride + x0) * 3;
+            let i11 = (y1 * stride + x1) * 3;
+
+            let r = raw[i00] as f32 * w00
+                + raw[i10] as f32 * w10
+                + raw[i01] as f32 * w01
+                + raw[i11] as f32 * w11;
+            let g = raw[i00 + 1] as f32 * w00
+                + raw[i10 + 1] as f32 * w10
+                + raw[i01 + 1] as f32 * w01
+                + raw[i11 + 1] as f32 * w11;
+            let b = raw[i00 + 2] as f32 * w00
+                + raw[i10 + 2] as f32 * w10
+                + raw[i01 + 2] as f32 * w01
+                + raw[i11 + 2] as f32 * w11;
+
+            let out_idx = row * rec_w + col;
+            // BGR channel order, normalized to [-1, 1]
+            rec_input[out_idx] = (b / 255.0 - 0.5) / 0.5;
+            rec_input[hw + out_idx] = (g / 255.0 - 0.5) / 0.5;
+            rec_input[2 * hw + out_idx] = (r / 255.0 - 0.5) / 0.5;
+        }
     }
 
-    let rec_view = ValueView::from_shape([1, 3, rh, rw], &rec_input)
+    let rec_view = ValueView::from_shape([1, 3, rec_h, rec_w], &rec_input)
         .map_err(|e| OcrError::InferenceError(format!("Invalid rec input tensor: {e}")))?;
     let rec_val = rec_model
         .run_one(rec_view.into(), None)
@@ -522,7 +789,7 @@ fn recognize_crop(
     Ok((decoded, mean_conf))
 }
 
-fn build_line_block(block_idx: usize, recognized_boxes: Vec<([u32; 4], String, f32)>) -> Block {
+fn build_line_block(block_idx: usize, recognized_boxes: Vec<(OrientedBox, String, f32)>) -> Block {
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -532,10 +799,7 @@ fn build_line_block(block_idx: usize, recognized_boxes: Vec<([u32; 4], String, f
     let mut words = Vec::new();
 
     for (bx, box_text, conf) in &recognized_boxes {
-        let bx0 = bx[0] as f64;
-        let by0 = bx[1] as f64;
-        let bx1 = bx[2] as f64;
-        let by1 = bx[3] as f64;
+        let [bx0, by0, bx1, by1] = bx.bounds();
         min_x = min_x.min(bx0);
         min_y = min_y.min(by0);
         max_x = max_x.max(bx1);
@@ -606,5 +870,34 @@ fn build_line_block(block_idx: usize, recognized_boxes: Vec<([u32; 4], String, f
         polygon: Some(line_poly),
         lines: vec![line],
         paragraphs: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_oriented_ocr_rotations() {
+        let engine = OcrEngine::new(EngineConfig::default());
+        assert!(engine.has_models_loaded(), "PaddleOCR models must load in test env");
+
+        let img_path = Path::new("../example/assets/facture_test_ocr.jpg");
+        let raw = std::fs::read(img_path).expect("sample invoice should exist");
+        let base = decode_image_with_exif(&raw).expect("sample invoice should decode");
+
+        for (label, rotated) in [
+            ("0deg", base.clone()),
+            ("90deg", base.rotate90()),
+            ("180deg", base.rotate180()),
+            ("270deg", base.rotate270()),
+        ] {
+            let res = engine.recognize(&rotated).expect("recognize should succeed");
+            assert!(
+                res.text.contains("FACTURE") && res.text.contains("Digital Factory"),
+                "Rotation {label} failed to extract expected text; got: {}",
+                res.text
+            );
+        }
     }
 }

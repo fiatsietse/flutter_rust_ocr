@@ -84,9 +84,11 @@ impl OcrEngine {
     }
 
     fn build_ocrs(det_model: Model, rec_model: Model) -> Result<OcrsCoreEngine> {
-        let params = OcrEngineParams::default()
-            .with_detection_model(Some(det_model))
-            .with_recognition_model(Some(rec_model));
+        let params = OcrEngineParams {
+            detection_model: Some(det_model),
+            recognition_model: Some(rec_model),
+            ..Default::default()
+        };
         OcrsCoreEngine::new(params)
             .map_err(|e| OcrError::InferenceError(format!("Failed to create ocrs engine: {e}")))
     }

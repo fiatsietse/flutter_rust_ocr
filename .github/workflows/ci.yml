@@ -5,6 +5,7 @@ on:
     branches: [ master, main ]
   pull_request:
     branches: [ master, main ]
+  workflow_dispatch:
 
 jobs:
   flutter_checks:
@@ -35,3 +36,66 @@ jobs:
           cd example
           flutter pub get
           flutter test
+
+  android_apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android licenses and ensure NDK
+        run: |
+          (set +o pipefail; yes | sdkmanager --licenses >/dev/null 2>&1 || true)
+          if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME}" ]; then
+            NDK_VERSION="27.0.12077973"
+            sdkmanager "ndk;${NDK_VERSION}"
+            echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> $GITHUB_ENV
+          fi
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build Rust Android libraries (.so)
+        working-directory: rust
+        run: |
+          mkdir -p ../android/src/main/jniLibs/arm64-v8a ../android/src/main/jniLibs/x86_64
+          cargo ndk -t arm64-v8a -t x86_64 -o ../android/src/main/jniLibs build --release
+          ls -lh ../android/src/main/jniLibs/arm64-v8a ../android/src/main/jniLibs/x86_64
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.1'
+          channel: 'stable'
+          cache: true
+
+      - name: Build Example Debug APK
+        working-directory: example
+        run: |
+          flutter pub get
+          flutter build apk --debug
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: example-app-debug-apk
+          path: example/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error

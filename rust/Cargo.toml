@@ -17,8 +17,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 rayon = "1.10"
 sha2 = "0.10"
 lazy_static = "1.5"
-ocrs = { version = "0.14.0", default-features = false, features = ["onnx"] }
 rten = { version = "0.28.0", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.28.0"
 
 [dev-dependencies]
 tempfile = "3.10"

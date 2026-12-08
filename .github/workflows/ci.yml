@@ -84,6 +84,22 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
+      - name: Verify Rust OCR with rten
+        working-directory: rust
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set +e
+          cargo run --release --example test_ocr -- ../example/assets/facture_test_ocr.jpg 2>&1 | tee /tmp/test_ocr.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          OUT=$(tr '\n' ' ' < /tmp/test_ocr.log | head -c 1000)
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::test_ocr failed ($rc): $OUT"
+            exit "$rc"
+          fi
+          echo "::notice::test_ocr output: $OUT"
+
       - name: Build Rust Android libraries (.so)
         working-directory: rust
         env:

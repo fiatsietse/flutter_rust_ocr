@@ -48,16 +48,27 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android licenses and ensure NDK
+      - name: Configure Android SDK and NDK
         run: |
-          (set +o pipefail; yes | sdkmanager --licenses >/dev/null 2>&1 || true)
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> $GITHUB_ENV
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            (set +o pipefail; yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true)
+          fi
           if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME}" ]; then
-            NDK_VERSION="27.0.12077973"
-            sdkmanager "ndk;${NDK_VERSION}"
-            echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> $GITHUB_ENV
+            EXISTING_NDK=$(ls -d "$SDK_DIR"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$EXISTING_NDK" ] && [ -d "$EXISTING_NDK" ]; then
+              echo "ANDROID_NDK_HOME=${EXISTING_NDK}" >> $GITHUB_ENV
+            elif [ -n "$SDKMANAGER" ]; then
+              NDK_VERSION="27.0.12077973"
+              "$SDKMANAGER" "ndk;${NDK_VERSION}"
+              echo "ANDROID_NDK_HOME=${SDK_DIR}/ndk/${NDK_VERSION}" >> $GITHUB_ENV
+            else
+              echo "Error: Neither NDK nor sdkmanager found in $SDK_DIR" >&2
+              exit 1
+            fi
           fi
 
       - name: Setup Rust

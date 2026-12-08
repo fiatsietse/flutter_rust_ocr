@@ -38,7 +38,7 @@ fn main() {
     // 1. Analyse de la qualité
     println!("\n[1/2] Analyse de la qualité de l'image...");
     let quality = QualityAnalyzer::analyze(&img);
-    println!("  - Netteté    : {:.1} %", quality.sharpness_score * 100.0);
+    println!("  - Netteté    : {:.1} %", quality.blur_score * 100.0);
     println!("  - Luminosité : {:.1} %", quality.brightness_score * 100.0);
     println!("  - Contraste  : {:.1} %", quality.contrast_score * 100.0);
     println!("  - Acceptable : {}", if quality.is_acceptable { "OUI" } else { "NON" });
